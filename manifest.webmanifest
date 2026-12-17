@@ -1,7 +1,7 @@
 {
-  "name": "Carnet — envoyer",
-  "short_name": "Carnet",
-  "description": "Partager un lien vers la boîte de réception du Carnet de thèse",
+  "name": "Claude Inbox",
+  "short_name": "Claude Inbox",
+  "description": "Envoyer un lien à Claude Inbox (ou au Carnet de thèse) depuis le téléphone",
   "lang": "fr",
   "start_url": "./index.html",
   "scope": "./",

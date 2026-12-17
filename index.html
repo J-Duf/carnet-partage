@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#5b3fd1">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icone-192.png">
-<title>Envoyer au Carnet</title>
+<title>Claude Inbox</title>
 <style>
   :root { --fond:#f6f4ff; --encre:#1d1b2e; --doux:#6b6880; --violet:#5b3fd1; --ok:#1c7a4a; --attente:#a15c00; --err:#b3261e; --carte:#fff; }
   @media (prefers-color-scheme: dark) { :root { --fond:#14121f; --encre:#ece9ff; --doux:#a39fc0; --violet:#9d86ff; --ok:#5fd394; --attente:#ffb454; --err:#ff8a80; --carte:#201d33; } }
@@ -29,8 +29,8 @@
 </style>
 </head>
 <body>
-<h1>📱 Envoyer au Carnet</h1>
-<p class="doux">Partage un lien (Instagram, YouTube, un article…) vers « Carnet » depuis n'importe quelle application : il arrive dans la Boîte de réception de ton ordinateur, même s'il est éteint.</p>
+<h1>📥 Claude Inbox</h1>
+<p class="doux"><strong>Partager</strong> un lien (Instagram, YouTube, recette, skill…) vers cette application l'envoie à <strong>Claude Inbox</strong> sur ton ordinateur, même éteint. Pour un lien qui concerne la <strong>thèse</strong>, utilise les boutons « 🎓 Carnet de thèse » ci-dessous.</p>
 <p id="msg" role="status"></p>
 
 <section id="reglages" class="carte" hidden>
@@ -42,11 +42,15 @@
 </section>
 
 <section class="carte" id="ajout">
-  <button class="plein" id="presse" style="width:100%;padding:14px">📋 Coller le lien copié et l'envoyer</button>
-  <p class="doux" style="margin:6px 0 10px">Dans Instagram : Partager → Copier le lien, puis reviens ici et appuie sur ce bouton.</p>
-  <label for="coller"><strong>Ajouter à la main</strong> <span class="doux">(si le partage direct ne marche pas : copie le lien, colle-le ici)</span></label>
+  <strong>Ajouter un lien copié</strong>
+  <p class="doux" style="margin:4px 0 8px">Copie le lien (Instagram : Partager → Copier le lien), reviens ici, puis choisis où l'envoyer.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:6px">
+    <button class="plein" id="presse-inbox" style="flex:1;padding:14px">📋 Coller → 📥 Claude Inbox</button>
+    <button class="plein" id="presse-these" style="flex:1;padding:14px">📋 Coller → 🎓 Carnet de thèse</button>
+  </div>
+  <label for="coller" class="doux" style="display:block;margin-top:10px">ou colle-le à la main :</label>
   <input id="coller" inputmode="url" placeholder="https://…">
-  <button class="plein" id="ajouter">Envoyer</button>
+  <button class="plein" id="ajouter-inbox">Envoyer → 📥 Claude Inbox</button> <button class="plein" id="ajouter-these">Envoyer → 🎓 Carnet de thèse</button>
 </section>
 
 <div style="display:flex;flex-wrap:wrap">
@@ -74,10 +78,11 @@ const dire = (t) => { $('#msg').textContent = t; };
 function empreinte(s) { let h = 5381; for (const c of s) h = ((h << 5) + h + c.codePointAt(0)) >>> 0; return h.toString(36).padStart(6, '0') + s.length.toString(36); }
 const trouverUrl = (...champs) => { for (const c of champs) { const m = /https?:\/\/[^\s<>"']+/i.exec(c || ''); if (m) return m[0].replace(/[.,;)]+$/, ''); } return ''; };
 
-function ajouter(url, texte, titre) {
-  const id = empreinte(url.toLowerCase());
+function ajouter(url, texte, titre, dest) {
+  dest = dest === 'these' ? 'these' : 'inbox';
+  const id = empreinte(dest + '|' + url.toLowerCase());
   if (E.items.some((i) => i.id === id)) return false;
-  E.items.unshift({ id, url, texte: (texte || '').replace(url, '').trim().slice(0, 1000), titre: (titre || '').slice(0, 200), ajoute: new Date().toISOString(), envoye: '', recu: '', issue: 0, erreur: '' });
+  E.items.unshift({ id, dest, url, texte: (texte || '').replace(url, '').trim().slice(0, 1000), titre: (titre || '').slice(0, 200), ajoute: new Date().toISOString(), envoye: '', recu: '', issue: 0, erreur: '' });
   sauver();
   return true;
 }
@@ -99,8 +104,8 @@ async function envoyer(it) {
   if (!E.depot || !E.jeton || enVol.has(it.id)) return false;
   enVol.add(it.id);
   try {
-    const titre = 'Lien : ' + it.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80);
-    const corps = JSON.stringify({ v: 1, id: it.id, url: it.url, texte: it.texte, titre: it.titre, ajoute: it.ajoute });
+    const titre = (it.dest === 'these' ? '[thèse] ' : '[inbox] ') + 'Lien : ' + it.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80);
+    const corps = JSON.stringify({ v: 1, dest: it.dest === 'these' ? 'these' : 'inbox', id: it.id, url: it.url, texte: it.texte, titre: it.titre, ajoute: it.ajoute });
     const r = await appel('/repos/' + E.depot + '/issues', { method: 'POST', body: JSON.stringify({ title: titre, body: corps }) });
     if (!r.ok) { it.erreur = expliquer(r.status); return false; }
     const j = await r.json();
@@ -117,9 +122,9 @@ async function actualiser() {
     const r = await appel('/repos/' + E.depot + '/issues?state=open&per_page=100&sort=updated&direction=desc');
     if (!r.ok) return;
     const liste = await r.json();
-    const registre = liste.find((i) => i.title === 'Accusés de réception');
-    let recus = {}; try { recus = (JSON.parse(registre && registre.body) || {}).recus || {}; } catch { /* registre absent ou vide */ }
-    const enAttente = new Set(liste.filter((i) => i !== registre).map((i) => i.number));
+    const registres = liste.filter((i) => String(i.title).startsWith('Accusés de réception'));
+    const recus = {}; for (const g of registres) { try { Object.assign(recus, (JSON.parse(g.body) || {}).recus || {}); } catch { /* registre vide */ } }
+    const enAttente = new Set(liste.filter((i) => !registres.includes(i)).map((i) => i.number));
     for (const it of E.items) {
       if (recus[it.id]) { it.recu = recus[it.id]; continue; }
       if (it.issue && !enAttente.has(it.issue) && liste.length < 100 && Date.now() - Date.parse(it.envoye) > 10 * 60e3) { it.envoye = ''; it.issue = 0; }   // ni en attente ni accusé depuis plus de 10 min : perdu, à renvoyer (la liste de GitHub a quelques secondes de retard)
@@ -148,8 +153,9 @@ function dessiner() {
     const etat = document.createElement('div'); etat.className = 'etat ' + (it.recu ? 'recu' : it.envoye ? 'envoye' : 'attente');
     const quand = (iso) => new Date(iso).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
     etat.textContent = it.recu ? '✔✔ Reçu par l\'ordinateur le ' + quand(it.recu) : it.envoye ? '✔ Envoyé le ' + quand(it.envoye) + ' — l\'ordinateur ne l\'a pas encore pris' : '⏳ Pas encore envoyé';
+    const dst = document.createElement('div'); dst.className = 'doux'; dst.textContent = it.dest === 'these' ? '🎓 pour le Carnet de thèse' : '📥 pour Claude Inbox';
     const a = document.createElement('div'); a.className = 'lien'; a.textContent = it.url;
-    d.append(etat, a);
+    d.append(etat, dst, a);
     if (it.texte) { const t = document.createElement('div'); t.className = 'doux'; t.textContent = it.texte; d.append(t); }
     if (it.erreur) { const e = document.createElement('div'); e.className = 'erreur'; e.textContent = it.erreur; d.append(e); }
     if (!it.recu) { const b = document.createElement('button'); b.textContent = it.envoye ? 'Renvoyer quand même' : 'Envoyer'; b.onclick = async () => { await envoyer(it); await actualiser(); dessiner(); }; d.append(b); }
@@ -164,16 +170,20 @@ $('#enregistrer').onclick = async () => {
   E.depot = depot; E.jeton = jeton; sauver(); $('#jeton').value = '';
   dire('Réglages enregistrés. Envoi de ce qui attendait…'); dessiner(); await toutEnvoyer(); await actualiser(); dessiner();
 };
-$('#ajouter').onclick = async () => {
-  const brut = $('#coller').value.trim(), url = trouverUrl(brut);
-  if (!url) { dire('Colle un lien qui commence par https://'); return; }
-  $('#coller').value = ''; ajouter(url, brut, ''); dessiner(); await toutEnvoyer(); await actualiser(); dessiner();
-};
-$('#presse').onclick = async () => {
+async function collerPresse(dest) {
   let t = ''; try { t = await navigator.clipboard.readText(); } catch { dire('Je n\'ai pas pu lire le presse-papier : colle le lien dans le cadre ci-dessous.'); return; }
   const url = trouverUrl(t); if (!url) { dire('Le presse-papier ne contient pas de lien. Copie d\'abord le lien.'); return; }
-  dire(ajouter(url, t, '') ? 'Lien reçu.' : 'Ce lien est déjà dans ta liste.'); dessiner(); await toutEnvoyer(); await actualiser(); dessiner();
-};
+  dire(ajouter(url, t, '', dest) ? 'Lien reçu.' : 'Ce lien est déjà dans ta liste pour cette destination.'); dessiner(); await toutEnvoyer(); await actualiser(); dessiner();
+}
+async function ajouterMain(dest) {
+  const brut = $('#coller').value.trim(), url = trouverUrl(brut);
+  if (!url) { dire('Colle un lien qui commence par https://'); return; }
+  $('#coller').value = ''; dire(ajouter(url, brut, '', dest) ? 'Lien reçu.' : 'Ce lien est déjà dans ta liste pour cette destination.'); dessiner(); await toutEnvoyer(); await actualiser(); dessiner();
+}
+$('#presse-inbox').onclick = () => collerPresse('inbox');
+$('#presse-these').onclick = () => collerPresse('these');
+$('#ajouter-inbox').onclick = () => ajouterMain('inbox');
+$('#ajouter-these').onclick = () => ajouterMain('these');
 $('#renvoyer').onclick = async () => { await actualiser(); await toutEnvoyer(); await actualiser(); dessiner(); if (!$('#msg').textContent) dire('Rien à renvoyer.'); };
 $('#actualiser').onclick = async () => { await actualiser(); dessiner(); dire('À jour.'); };
 $('#oublier').onclick = () => { if (confirm('Effacer le jeton de ce téléphone ? Les liens de la liste sont conservés.')) { E.jeton = ''; sauver(); dessiner(); } };
@@ -184,7 +194,7 @@ addEventListener('online', async () => { await toutEnvoyer(); await actualiser()
   const q = new URLSearchParams(location.search);
   if (q.has('url') || q.has('text') || q.has('title')) {
     const url = trouverUrl(q.get('url'), q.get('text'), q.get('title'));
-    if (url) { dire(ajouter(url, q.get('text'), q.get('title')) ? 'Lien reçu.' : 'Ce lien est déjà dans ta liste.'); }
+    if (url) { dire(ajouter(url, q.get('text'), q.get('title'), 'inbox') ? 'Lien reçu pour Claude Inbox.' : 'Ce lien est déjà dans ta liste.'); }
     else dire('Rien qui ressemble à un lien dans ce partage.');
     history.replaceState(null, '', location.pathname);   // un rafraîchissement ne doit pas le rajouter
   }
