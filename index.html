@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#5b3fd1">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icone-192.png">
+<title>Envoyer au Carnet</title>
+<style>
+  :root { --fond:#f6f4ff; --encre:#1d1b2e; --doux:#6b6880; --violet:#5b3fd1; --ok:#1c7a4a; --attente:#a15c00; --err:#b3261e; --carte:#fff; }
+  @media (prefers-color-scheme: dark) { :root { --fond:#14121f; --encre:#ece9ff; --doux:#a39fc0; --violet:#9d86ff; --ok:#5fd394; --attente:#ffb454; --err:#ff8a80; --carte:#201d33; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.45 system-ui,sans-serif; background:var(--fond); color:var(--encre); padding:16px; max-width:640px; margin-inline:auto; }
+  h1 { font-size:1.25rem; margin:0 0 4px; color:var(--violet); }
+  .doux { color:var(--doux); font-size:.9rem; }
+  .carte { background:var(--carte); border-radius:14px; padding:12px 14px; margin:12px 0; box-shadow:0 1px 3px #0002; }
+  .item { border-left:5px solid var(--attente); }
+  .item.envoye { border-left-color:var(--violet); }
+  .item.recu { border-left-color:var(--ok); }
+  .etat { font-weight:600; font-size:.9rem; }
+  .attente { color:var(--attente); } .envoye .etat { color:var(--violet); } .recu .etat { color:var(--ok); } .erreur { color:var(--err); font-size:.9rem; }
+  .lien { word-break:break-all; font-size:.9rem; }
+  button { font:inherit; padding:10px 14px; border-radius:10px; border:1px solid var(--violet); background:var(--carte); color:var(--violet); margin:6px 6px 0 0; }
+  button.plein { background:var(--violet); color:#fff; }
+  input { width:100%; font:inherit; padding:10px; border-radius:10px; border:1px solid var(--doux); background:var(--carte); color:var(--encre); margin:4px 0 8px; }
+  #msg { min-height:1.4em; font-weight:600; }
+  details summary { cursor:pointer; color:var(--violet); }
+</style>
+</head>
+<body>
+<h1>📱 Envoyer au Carnet</h1>
+<p class="doux">Partage un lien (Instagram, YouTube, un article…) vers « Carnet » depuis n'importe quelle application : il arrive dans la Boîte de réception de ton ordinateur, même s'il est éteint.</p>
+<p id="msg" role="status"></p>
+
+<section id="reglages" class="carte" hidden>
+  <strong>Première utilisation</strong>
+  <p class="doux">Deux informations, à saisir une seule fois. Elles restent sur ce téléphone.</p>
+  <label>Dépôt GitHub de la file d'attente <span class="doux">(forme « utilisateur/nom »)</span><input id="depot" autocapitalize="off" autocomplete="off" placeholder="utilisateur/carnet-boite"></label>
+  <label>Jeton d'accès <span class="doux">(créé sur GitHub, limité à ce seul dépôt)</span><input id="jeton" type="password" autocomplete="off" placeholder="github_pat_…"></label>
+  <button class="plein" id="enregistrer">Enregistrer</button>
+</section>
+
+<section class="carte" id="ajout">
+  <label for="coller"><strong>Ajouter à la main</strong> <span class="doux">(si le partage direct ne marche pas : copie le lien, colle-le ici)</span></label>
+  <input id="coller" inputmode="url" placeholder="https://…">
+  <button class="plein" id="ajouter">Envoyer</button>
+</section>
+
+<div style="display:flex;flex-wrap:wrap">
+  <button id="renvoyer">↻ Renvoyer ce qui s'est perdu</button>
+  <button id="actualiser">Actualiser</button>
+</div>
+<div id="liste"></div>
+
+<details class="carte"><summary>Réglages</summary>
+  <p class="doux">Dépôt : <span id="depotActuel"></span></p>
+  <button id="oublier">Effacer le jeton de ce téléphone</button>
+</details>
+
+<script>
+'use strict';
+const CLE = 'carnet.partage.v1';
+const lire = () => { try { return JSON.parse(localStorage.getItem(CLE)) || { depot: '', jeton: '', items: [] }; } catch { return { depot: '', jeton: '', items: [] }; } };
+let E = lire();
+const sauver = () => localStorage.setItem(CLE, JSON.stringify(E));
+const API = () => localStorage.getItem('carnet.partage.api') || 'https://api.github.com'; // l'adresse de test n'existe que pour les essais
+const $ = (s) => document.querySelector(s);
+const dire = (t) => { $('#msg').textContent = t; };
+
+// Identifiant stable du lien : le même lien renvoyé ne crée pas de doublon sur l'ordinateur.
+function empreinte(s) { let h = 5381; for (const c of s) h = ((h << 5) + h + c.codePointAt(0)) >>> 0; return h.toString(36).padStart(6, '0') + s.length.toString(36); }
+const trouverUrl = (...champs) => { for (const c of champs) { const m = /https?:\/\/[^\s<>"']+/i.exec(c || ''); if (m) return m[0].replace(/[.,;)]+$/, ''); } return ''; };
+
+function ajouter(url, texte, titre) {
+  const id = empreinte(url.toLowerCase());
+  if (E.items.some((i) => i.id === id)) return false;
+  E.items.unshift({ id, url, texte: (texte || '').replace(url, '').trim().slice(0, 1000), titre: (titre || '').slice(0, 200), ajoute: new Date().toISOString(), envoye: '', recu: '', issue: 0, erreur: '' });
+  sauver();
+  return true;
+}
+
+function expliquer(statut) {
+  if (statut === 0) return 'Pas de connexion pour le moment : le lien reste dans la liste et partira dès que le réseau revient.';
+  if (statut === 401) return 'Le jeton est refusé ou périmé. Crée-en un nouveau sur GitHub (voir le mode d\'emploi).';
+  if (statut === 403) return 'GitHub refuse (jeton sans droit sur ce dépôt, ou trop de demandes). Réessaie plus tard.';
+  if (statut === 404) return 'Dépôt introuvable ou jeton sans accès à ce dépôt. Vérifie son nom.';
+  return 'Envoi impossible (code ' + statut + ').';
+}
+async function appel(chemin, options) {
+  const r = await fetch(API() + chemin, { ...options, headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + E.jeton, 'Content-Type': 'application/json', 'X-GitHub-Api-Version': '2022-11-28' } });
+  return r;
+}
+
+async function envoyer(it) {
+  if (!E.depot || !E.jeton) return false;
+  try {
+    const titre = 'Lien : ' + it.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80);
+    const corps = JSON.stringify({ v: 1, id: it.id, url: it.url, texte: it.texte, titre: it.titre, ajoute: it.ajoute });
+    const r = await appel('/repos/' + E.depot + '/issues', { method: 'POST', body: JSON.stringify({ title: titre, body: corps }) });
+    if (!r.ok) { it.erreur = expliquer(r.status); return false; }
+    const j = await r.json();
+    it.envoye = new Date().toISOString(); it.issue = j.number; it.recu = ''; it.erreur = '';
+    return true;
+  } catch { it.erreur = expliquer(0); return false; } finally { sauver(); }
+}
+
+// Met à jour l'état de chaque lien : l'ordinateur ferme l'issue après l'avoir lue (= reçu) ; une issue disparue est à renvoyer.
+async function actualiser() {
+  if (!E.depot || !E.jeton) return;
+  try {
+    const r = await appel('/repos/' + E.depot + '/issues?state=all&per_page=100');
+    if (!r.ok) return;
+    const vues = new Map((await r.json()).map((i) => [i.number, i]));
+    for (const it of E.items) {
+      if (!it.issue) continue;
+      const i = vues.get(it.issue);
+      if (!i) { if (vues.size < 100) { it.envoye = ''; it.issue = 0; } }       // introuvable (liste non tronquée) : on la renverra
+      else if (i.state === 'closed') it.recu = i.closed_at;
+    }
+    sauver();
+  } catch { /* hors ligne : on garde l'état connu */ }
+}
+
+async function toutEnvoyer() {
+  const aEnvoyer = E.items.filter((i) => !i.envoye);
+  if (!aEnvoyer.length) return;
+  dire('Envoi en cours…');
+  let ok = 0;
+  for (const it of aEnvoyer) if (await envoyer(it)) ok++;
+  dire(ok === aEnvoyer.length ? (ok + ' lien' + (ok > 1 ? 's' : '') + ' envoyé' + (ok > 1 ? 's' : '') + ' ✔') : (ok + ' sur ' + aEnvoyer.length + ' envoyé(s) — voir les messages en dessous'));
+}
+
+function dessiner() {
+  const sansReglage = !E.depot || !E.jeton;
+  $('#reglages').hidden = !sansReglage;
+  $('#depotActuel').textContent = E.depot || '(pas encore réglé)';
+  const l = $('#liste'); l.textContent = '';
+  if (!E.items.length) { const p = document.createElement('p'); p.className = 'doux'; p.textContent = 'Aucun lien pour le moment. Dans Instagram, YouTube ou ton navigateur : Partager → Carnet.'; l.append(p); return; }
+  for (const it of E.items) {
+    const d = document.createElement('div'); d.className = 'carte item ' + (it.recu ? 'recu' : it.envoye ? 'envoye' : '');
+    const etat = document.createElement('div'); etat.className = 'etat ' + (it.recu ? 'recu' : it.envoye ? 'envoye' : 'attente');
+    const quand = (iso) => new Date(iso).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+    etat.textContent = it.recu ? '✔✔ Reçu par l\'ordinateur le ' + quand(it.recu) : it.envoye ? '✔ Envoyé le ' + quand(it.envoye) + ' — l\'ordinateur ne l\'a pas encore pris' : '⏳ Pas encore envoyé';
+    const a = document.createElement('div'); a.className = 'lien'; a.textContent = it.url;
+    d.append(etat, a);
+    if (it.texte) { const t = document.createElement('div'); t.className = 'doux'; t.textContent = it.texte; d.append(t); }
+    if (it.erreur) { const e = document.createElement('div'); e.className = 'erreur'; e.textContent = it.erreur; d.append(e); }
+    if (!it.recu) { const b = document.createElement('button'); b.textContent = it.envoye ? 'Renvoyer quand même' : 'Envoyer'; b.onclick = async () => { await envoyer(it); await actualiser(); dessiner(); }; d.append(b); }
+    const s = document.createElement('button'); s.textContent = 'Retirer de la liste'; s.onclick = () => { E.items = E.items.filter((x) => x !== it); sauver(); dessiner(); }; d.append(s);
+    l.append(d);
+  }
+}
+
+$('#enregistrer').onclick = async () => {
+  const depot = $('#depot').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, ''), jeton = $('#jeton').value.trim();
+  if (!/^[\w-]+\/[\w.-]+$/.test(depot) || jeton.length < 20) { dire('Vérifie le nom du dépôt (utilisateur/nom) et le jeton.'); return; }
+  E.depot = depot; E.jeton = jeton; sauver(); $('#jeton').value = '';
+  dire('Réglages enregistrés. Envoi de ce qui attendait…'); dessiner(); await toutEnvoyer(); await actualiser(); dessiner();
+};
+$('#ajouter').onclick = async () => {
+  const brut = $('#coller').value.trim(), url = trouverUrl(brut);
+  if (!url) { dire('Colle un lien qui commence par https://'); return; }
+  $('#coller').value = ''; ajouter(url, brut, ''); dessiner(); await toutEnvoyer(); await actualiser(); dessiner();
+};
+$('#renvoyer').onclick = async () => { await actualiser(); await toutEnvoyer(); await actualiser(); dessiner(); if (!$('#msg').textContent) dire('Rien à renvoyer.'); };
+$('#actualiser').onclick = async () => { await actualiser(); dessiner(); dire('À jour.'); };
+$('#oublier').onclick = () => { if (confirm('Effacer le jeton de ce téléphone ? Les liens de la liste sont conservés.')) { E.jeton = ''; sauver(); dessiner(); } };
+addEventListener('online', async () => { await toutEnvoyer(); await actualiser(); dessiner(); });
+
+(async function demarrer() {
+  // Ouvert par « Partager → Carnet » : le lien arrive dans l'adresse (title, text, url).
+  const q = new URLSearchParams(location.search);
+  if (q.has('url') || q.has('text') || q.has('title')) {
+    const url = trouverUrl(q.get('url'), q.get('text'), q.get('title'));
+    if (url) { dire(ajouter(url, q.get('text'), q.get('title')) ? 'Lien reçu.' : 'Ce lien est déjà dans ta liste.'); }
+    else dire('Rien qui ressemble à un lien dans ce partage.');
+    history.replaceState(null, '', location.pathname);   // un rafraîchissement ne doit pas le rajouter
+  }
+  dessiner();
+  await toutEnvoyer();
+  await actualiser();
+  dessiner();
+})();
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
