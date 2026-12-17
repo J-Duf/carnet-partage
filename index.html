@@ -42,6 +42,8 @@
 </section>
 
 <section class="carte" id="ajout">
+  <button class="plein" id="presse" style="width:100%;padding:14px">📋 Coller le lien copié et l'envoyer</button>
+  <p class="doux" style="margin:6px 0 10px">Dans Instagram : Partager → Copier le lien, puis reviens ici et appuie sur ce bouton.</p>
   <label for="coller"><strong>Ajouter à la main</strong> <span class="doux">(si le partage direct ne marche pas : copie le lien, colle-le ici)</span></label>
   <input id="coller" inputmode="url" placeholder="https://…">
   <button class="plein" id="ajouter">Envoyer</button>
@@ -92,8 +94,10 @@ async function appel(chemin, options) {
   return r;
 }
 
+const enVol = new Set();   // liens en cours d'envoi (en mémoire seulement)
 async function envoyer(it) {
-  if (!E.depot || !E.jeton) return false;
+  if (!E.depot || !E.jeton || enVol.has(it.id)) return false;
+  enVol.add(it.id);
   try {
     const titre = 'Lien : ' + it.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 80);
     const corps = JSON.stringify({ v: 1, id: it.id, url: it.url, texte: it.texte, titre: it.titre, ajoute: it.ajoute });
@@ -102,7 +106,7 @@ async function envoyer(it) {
     const j = await r.json();
     it.envoye = new Date().toISOString(); it.issue = j.number; it.recu = ''; it.erreur = '';
     return true;
-  } catch { it.erreur = expliquer(0); return false; } finally { sauver(); }
+  } catch { it.erreur = expliquer(0); return false; } finally { enVol.delete(it.id); sauver(); }
 }
 
 // Met à jour l'état de chaque lien. Quand l'ordinateur a récupéré un envoi, il l'efface de GitHub et inscrit son identifiant dans l'issue
@@ -118,14 +122,14 @@ async function actualiser() {
     const enAttente = new Set(liste.filter((i) => i !== registre).map((i) => i.number));
     for (const it of E.items) {
       if (recus[it.id]) { it.recu = recus[it.id]; continue; }
-      if (it.issue && !enAttente.has(it.issue) && liste.length < 100) { it.envoye = ''; it.issue = 0; }   // ni en attente ni accusé : à renvoyer
+      if (it.issue && !enAttente.has(it.issue) && liste.length < 100 && Date.now() - Date.parse(it.envoye) > 10 * 60e3) { it.envoye = ''; it.issue = 0; }   // ni en attente ni accusé depuis plus de 10 min : perdu, à renvoyer (la liste de GitHub a quelques secondes de retard)
     }
     sauver();
   } catch { /* hors ligne : on garde l'état connu */ }
 }
 
 async function toutEnvoyer() {
-  const aEnvoyer = E.items.filter((i) => !i.envoye);
+  const aEnvoyer = E.items.filter((i) => !i.envoye && !enVol.has(i.id));
   if (!aEnvoyer.length) return;
   dire('Envoi en cours…');
   let ok = 0;
@@ -164,6 +168,11 @@ $('#ajouter').onclick = async () => {
   const brut = $('#coller').value.trim(), url = trouverUrl(brut);
   if (!url) { dire('Colle un lien qui commence par https://'); return; }
   $('#coller').value = ''; ajouter(url, brut, ''); dessiner(); await toutEnvoyer(); await actualiser(); dessiner();
+};
+$('#presse').onclick = async () => {
+  let t = ''; try { t = await navigator.clipboard.readText(); } catch { dire('Je n\'ai pas pu lire le presse-papier : colle le lien dans le cadre ci-dessous.'); return; }
+  const url = trouverUrl(t); if (!url) { dire('Le presse-papier ne contient pas de lien. Copie d\'abord le lien.'); return; }
+  dire(ajouter(url, t, '') ? 'Lien reçu.' : 'Ce lien est déjà dans ta liste.'); dessiner(); await toutEnvoyer(); await actualiser(); dessiner();
 };
 $('#renvoyer').onclick = async () => { await actualiser(); await toutEnvoyer(); await actualiser(); dessiner(); if (!$('#msg').textContent) dire('Rien à renvoyer.'); };
 $('#actualiser').onclick = async () => { await actualiser(); dessiner(); dire('À jour.'); };
