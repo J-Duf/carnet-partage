@@ -105,18 +105,20 @@ async function envoyer(it) {
   } catch { it.erreur = expliquer(0); return false; } finally { sauver(); }
 }
 
-// Met à jour l'état de chaque lien : l'ordinateur ferme l'issue après l'avoir lue (= reçu) ; une issue disparue est à renvoyer.
+// Met à jour l'état de chaque lien. Quand l'ordinateur a récupéré un envoi, il l'efface de GitHub et inscrit son identifiant dans l'issue
+// « Accusés de réception » : c'est elle qui dit « reçu ». Un envoi absent de la file ET du registre s'est perdu : on le renverra.
 async function actualiser() {
   if (!E.depot || !E.jeton) return;
   try {
-    const r = await appel('/repos/' + E.depot + '/issues?state=all&per_page=100');
+    const r = await appel('/repos/' + E.depot + '/issues?state=open&per_page=100&sort=updated&direction=desc');
     if (!r.ok) return;
-    const vues = new Map((await r.json()).map((i) => [i.number, i]));
+    const liste = await r.json();
+    const registre = liste.find((i) => i.title === 'Accusés de réception');
+    let recus = {}; try { recus = (JSON.parse(registre && registre.body) || {}).recus || {}; } catch { /* registre absent ou vide */ }
+    const enAttente = new Set(liste.filter((i) => i !== registre).map((i) => i.number));
     for (const it of E.items) {
-      if (!it.issue) continue;
-      const i = vues.get(it.issue);
-      if (!i) { if (vues.size < 100) { it.envoye = ''; it.issue = 0; } }       // introuvable (liste non tronquée) : on la renverra
-      else if (i.state === 'closed') it.recu = i.closed_at;
+      if (recus[it.id]) { it.recu = recus[it.id]; continue; }
+      if (it.issue && !enAttente.has(it.issue) && liste.length < 100) { it.envoye = ''; it.issue = 0; }   // ni en attente ni accusé : à renvoyer
     }
     sauver();
   } catch { /* hors ligne : on garde l'état connu */ }
